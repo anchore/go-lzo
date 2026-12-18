@@ -80,7 +80,7 @@ void decompress_file(const std::string& filename, bool use_header) {
         lzo_uint decompressed_size = original_size;
 
         // decompress (skip the header bytes)
-        int result = lzo1x_decompress(
+        int result = lzo1x_decompress_safe(
             reinterpret_cast<const unsigned char*>(input.data() + sizeof(lzo_uint)),
             input.size() - sizeof(lzo_uint),
             output.data(),
@@ -94,21 +94,28 @@ void decompress_file(const std::string& filename, bool use_header) {
 
         std::cout.write(reinterpret_cast<const char*>(output.data()), decompressed_size);
     } else {
-        // No header mode: just allocate a massive buffer for test purposes
-        // LZO theoretical max expansion is very high for pathological cases,
-        // so let's just throw 100MB at it and call it a day
-        const size_t huge_buffer_size = 100 * 1024 * 1024;  // 100MB
-
-        std::vector<unsigned char> output(huge_buffer_size);
-        lzo_uint decompressed_size = huge_buffer_size;
-
-        int result = lzo1x_decompress(
-            reinterpret_cast<const unsigned char*>(input.data()),
-            input.size(),
-            output.data(),
-            &decompressed_size,
-            nullptr
-        );
+        // Raw streams do not carry their decompressed size. Grow the buffer
+        // only when the checked decompressor reports insufficient output space.
+        std::vector<unsigned char> output(64 * 1024);
+        lzo_uint decompressed_size;
+        int result;
+        for (;;) {
+            decompressed_size = output.size();
+            result = lzo1x_decompress_safe(
+                reinterpret_cast<const unsigned char*>(input.data()),
+                input.size(),
+                output.data(),
+                &decompressed_size,
+                nullptr
+            );
+            if (result != LZO_E_OUTPUT_OVERRUN) {
+                break;
+            }
+            if (output.size() > output.max_size() / 2) {
+                throw std::runtime_error("Decompressed output is too large");
+            }
+            output.resize(output.size() * 2);
+        }
 
         if (result != LZO_E_OK) {
             throw std::runtime_error("Decompression failed with error code: " + std::to_string(result));
